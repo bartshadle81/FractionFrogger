@@ -1,0 +1,1045 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Fraction Frogger</title>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body {
+  background:#040d04;
+  display:flex; flex-direction:column;
+  align-items:center; justify-content:center;
+  min-height:100vh;
+  font-family:'Press Start 2P', monospace;
+  user-select:none; -webkit-user-select:none;
+  overflow:hidden;
+}
+canvas {
+  display:block;
+  image-rendering:pixelated;
+  image-rendering:crisp-edges;
+}
+#controls {
+  margin-top:10px;
+  color:#2a5c2a;
+  font-size:8px;
+  letter-spacing:1px;
+  font-family:'Press Start 2P', monospace;
+}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="controls">ARROWS = MOVE &nbsp;|&nbsp; SPACE = START &nbsp;|&nbsp; M = MUTE</div>
+
+<script>
+'use strict';
+
+// ─── SETUP ──────────────────────────────────────────────────────────────────
+const cv = document.getElementById('c');
+const cx = cv.getContext('2d');
+
+// Scale canvas to fit viewport nicely
+const SCALE = Math.min(Math.floor(Math.min(window.innerWidth, 540) / 480), 1) || 1;
+const W = 480, H = 580;
+cv.width  = W;
+cv.height = H;
+cv.style.width  = (W * (window.innerWidth < 500 ? window.innerWidth/500 : 1)) + 'px';
+cv.style.height = (H * (window.innerWidth < 500 ? window.innerWidth/500 : 1)) + 'px';
+
+// ─── PALETTE ─────────────────────────────────────────────────────────────────
+const PAL = {
+  bg:         '#060e06',
+  grass:      '#1a4010',
+  grassDark:  '#153510',
+  road:       '#242424',
+  roadLine:   '#4a4a1a',
+  header:     '#060e06',
+  headerLine: '#2a6a2a',
+  white:      '#e8f0e8',
+  dim:        '#608060',
+  yellow:     '#d4b820',
+  green:      '#30cc60',
+  red:        '#cc3030',
+  frogBody:   '#24a040',
+  frogBelly:  '#30cc60',
+  frogEye:    '#d0f0d0',
+  cars: ['#b82020','#2060b8','#b86010','#7020a0','#10887a','#a83880'],
+};
+
+// ─── LAYOUT ──────────────────────────────────────────────────────────────────
+// Canvas 480×580
+// Header:   y=0..92   (h=92)
+// Row 0:    y=92..144  safe (top home)
+// Row 1..3: y=144,196,248  road (3 lanes)
+// Row 4:    y=300..348  safe (median)
+// Row 5..7: y=348,400,452  road (3 lanes)
+// Row 8:    y=452..580  safe (start, taller)
+
+const HDR_H = 92;
+const LANE_H = 52;
+
+const ROWS = [
+  { y:92,  type:'safe' },         // 0: top home
+  { y:144, type:'road', dir: 1, spd:1.1 }, // 1
+  { y:196, type:'road', dir:-1, spd:1.4 }, // 2
+  { y:248, type:'road', dir: 1, spd:0.95}, // 3
+  { y:300, type:'safe' },         // 4: median
+  { y:348, type:'road', dir:-1, spd:1.25}, // 5
+  { y:400, type:'road', dir: 1, spd:1.55}, // 6
+  { y:452, type:'road', dir:-1, spd:1.05}, // 7
+  { y:504, type:'safe' },         // 8: start zone (y=504..580, h=76)
+];
+function rowH(r){ return (r===8) ? 76 : LANE_H; }
+
+// ─── SNAP FRACTIONS ──────────────────────────────────────────────────────────
+const FRACS = [
+  {n:0,d:2,  v:0.0,       s:'0'},
+  {n:2,d:2,  v:1.0,       s:'1'},
+  {n:1,d:2,  v:0.5,       s:'0.5'},
+  {n:1,d:4,  v:0.25,      s:'0.25'},
+  {n:3,d:4,  v:0.75,      s:'0.75'},
+  {n:1,d:5,  v:0.2,       s:'0.2'},
+  {n:2,d:5,  v:0.4,       s:'0.4'},
+  {n:3,d:5,  v:0.6,       s:'0.6'},
+  {n:4,d:5,  v:0.8,       s:'0.8'},
+  {n:1,d:3,  v:1/3,       s:'0.333\u2026'},
+  {n:2,d:3,  v:2/3,       s:'0.667\u2026'},
+  {n:1,d:10, v:0.1,       s:'0.1'},
+  {n:3,d:10, v:0.3,       s:'0.3'},
+  {n:7,d:10, v:0.7,       s:'0.7'},
+  {n:9,d:10, v:0.9,       s:'0.9'},
+];
+
+// ─── HELPERS ─────────────────────────────────────────────────────────────────
+const rnd    = (a,b) => a + Math.floor(Math.random()*(b-a+1));
+const pick   = a  => a[Math.floor(Math.random()*a.length)];
+const shuffle = a => {
+  const b=[...a];
+  for(let i=b.length-1;i>0;i--){const j=rnd(0,i);[b[i],b[j]]=[b[j],b[i]];}
+  return b;
+};
+
+// Rounded rect path helper (no roundRect for compat)
+function rr(x,y,w,h,r){
+  cx.beginPath();
+  cx.moveTo(x+r,y);
+  cx.lineTo(x+w-r,y); cx.arcTo(x+w,y,   x+w,y+r,   r);
+  cx.lineTo(x+w,y+h-r); cx.arcTo(x+w,y+h,x+w-r,y+h,r);
+  cx.lineTo(x+r,y+h); cx.arcTo(x,  y+h,x,  y+h-r,r);
+  cx.lineTo(x,y+r);   cx.arcTo(x,  y,  x+r,y,    r);
+  cx.closePath();
+}
+
+// ─── CONFIG — paste your Apps Script Web App URL here ────────────────────────
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxOIG8yNJ41-uZhNbf0-tA3sb52hTNdNI1LDGcDvqfcK69xazSpagrPOVtC45o4nzIM/exec';
+
+// ─── LEADERBOARD STATE ───────────────────────────────────────────────────────
+let LB = { daily:[], weekly:[], allTime:[], tab:0, status:'idle' };
+// tab: 0=Daily 1=Weekly 2=Hall of Fame
+
+function fetchLeaderboard(){
+  LB.status = 'loading';
+  fetch(SCRIPT_URL + '?game=FractionFrogger')
+    .then(r => r.json())
+    .then(data => {
+      LB.daily   = data.daily   || [];
+      LB.weekly  = data.weekly  || [];
+      LB.allTime = data.allTime || [];
+      LB.status  = 'ready';
+    })
+    .catch(() => { LB.status = 'error'; });
+}
+
+function submitScore(name, score){
+  fetch(SCRIPT_URL, {
+    method: 'POST',
+    body: JSON.stringify({ game:'FractionFrogger', name, score }),
+  })
+  .then(() => fetchLeaderboard())
+  .catch(() => { LB.status = 'error'; });
+}
+
+// ─── GAME STATE ──────────────────────────────────────────────────────────────
+let G;
+
+function pickFrac(){
+  if(!G.fracHistory) G.fracHistory = [];
+  let f;
+  do { f = pick(FRACS); } while(G.fracHistory.includes(f));
+  G.fracHistory.push(f);
+  if(G.fracHistory.length > 5) G.fracHistory.shift();
+  return f;
+}
+
+function makeCars(frac){
+  const cars = [];
+  const CW = 82, CH = LANE_H - 10;
+  const roadRows = [1,2,3,5,6,7];
+
+  // Exactly 2 correct cars. At most 1 in the bottom section (rows 5-7).
+  // 33% chance both are in the top section, forcing player to cross all traffic.
+  const topRows    = shuffle([1,2,3]);
+  const bottomRows = shuffle([5,6,7]);
+  let correctLanes;
+  if(Math.random() < 0.33){
+    // Both correct cars in top section — player must navigate the full board
+    correctLanes = new Set([topRows[0], topRows[1]]);
+  } else {
+    // One in top, one in bottom
+    correctLanes = new Set([topRows[0], bottomRows[0]]);
+  }
+  const wrongPool = shuffle(FRACS.filter(f=>f!==frac));
+  let wi = 0;
+
+  roadRows.forEach((ri, li)=>{
+    const row = ROWS[ri];
+    const spd = row.spd * G.spd;
+    const col = PAL.cars[li % PAL.cars.length];
+    const nc  = 3;
+    const gap = W / nc;
+
+    const correctSlot = correctLanes.has(ri) ? rnd(0,2) : -1;
+    for(let j=0;j<nc;j++){
+      const isCorrect = j === correctSlot;
+      const cf = isCorrect ? frac : wrongPool[wi++ % wrongPool.length];
+      const baseX = j*gap + rnd(-15,15);
+      cars.push({
+        x:baseX, y:row.y+4, w:CW, h:CH,
+        dir:row.dir, spd, ri,
+        frac:cf, correct:cf===frac, col,
+      });
+    }
+  });
+  return cars;
+}
+
+function initGame(){
+  G = {
+    phase:'play',
+    frac:  pickFrac(),
+    fracHistory: [],
+    cars:  [],
+    frow:  8, fcol: 5,
+    lives: 3,
+    score: 0,
+    time:  0,
+    spd:   1.0,
+    streak:0,
+    flash: 0, fclr:'', fmsg:'',
+    cool:  0,
+    justScored: false,
+    lastFrac: null,
+    // name entry
+    nameEntry: '',
+    nameSubmitted: false,
+  };
+  G.cars = makeCars(G.frac);
+}
+
+// ─── FROG GEOMETRY ───────────────────────────────────────────────────────────
+const NCOLS   = 12;
+const FCOL_W  = W / NCOLS;  // 40px
+const FROG_W  = 28, FROG_H = 28;
+
+function frogXY(){
+  const row = ROWS[G.frow];
+  const rh  = rowH(G.frow);
+  return {
+    x: G.fcol * FCOL_W + FCOL_W/2 - FROG_W/2,
+    y: row.y  + rh/2  - FROG_H/2,
+  };
+}
+
+// ─── COLLISION ───────────────────────────────────────────────────────────────
+function overlaps(ax,ay,aw,ah, bx,by,bw,bh, shrink=4){
+  return ax+shrink < bx+bw-shrink &&
+         ax+aw-shrink > bx+shrink &&
+         ay+shrink < by+bh-shrink &&
+         ay+ah-shrink > by+shrink;
+}
+
+function checkHit(){
+  if(G.cool>0) return;
+  const row = ROWS[G.frow];
+  if(row.type !== 'road') return;
+  const {x,y} = frogXY();
+  for(const car of G.cars){
+    if(car.ri !== G.frow) continue;
+    if(overlaps(x,y,FROG_W,FROG_H, car.x,car.y,car.w,car.h)){
+      if(car.correct){
+        G.score++;
+        G.streak++;
+        if(G.streak % 5 === 0) G.spd += 0.18;
+        G.flash=72; G.fclr='green'; G.fmsg='\u2713  '+car.frac.s;
+        G.cool=85;
+        sfxSuccess();
+        G.frac = pickFrac();
+        G.cars = makeCars(G.frac);
+        G.frow=8; G.fcol=5;
+      } else {
+        G.lives--;
+        G.flash=72; G.fclr='red'; G.fmsg='SQUISH!  ('+car.frac.s+')';
+        G.cool=85;
+        sfxDeath();
+        G.frow=8; G.fcol=5;
+        if(G.lives<=0){ G.phase='nameinput'; G.lastFrac=G.frac; }
+      }
+      return;
+    }
+  }
+}
+
+// ─── INPUT ───────────────────────────────────────────────────────────────────
+document.addEventListener('keydown', e=>{
+  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' ','Enter'].includes(e.key))
+    e.preventDefault();
+
+  tryStartMusic();
+  if(e.key==='m'||e.key==='M'){ toggleMusic(); return; }
+
+  // ── Name entry phase ──
+  if(G.phase==='nameinput'){
+    if(e.key==='Enter'){
+      const name = G.nameEntry.trim() || 'Anonymous';
+      G.nameSubmitted = true;
+      G.phase = 'leaderboard';
+      LB.tab = 0;
+      LB.status = 'loading';
+      submitScore(name, G.score);
+    } else if(e.key==='Backspace'){
+      G.nameEntry = G.nameEntry.slice(0,-1);
+    } else if(e.key.length===1 && G.nameEntry.length < 18){
+      G.nameEntry += e.key;
+    }
+    return;
+  }
+
+  // ── Leaderboard phase ──
+  if(G.phase==='leaderboard'){
+    if(e.key==='ArrowLeft')  LB.tab = (LB.tab+2) % 3;
+    if(e.key==='ArrowRight') LB.tab = (LB.tab+1) % 3;
+    if(e.key===' '||e.key==='Enter'){ initGame(); }
+    return;
+  }
+
+  if(G.phase==='start' || G.phase==='over'){
+    if(e.key===' '||e.key==='Enter'){ initGame(); }
+    return;
+  }
+
+  if(G.phase==='play' && G.cool===0){
+    const pr=G.frow, pc=G.fcol;
+    if(e.key==='ArrowUp'    && G.frow>0)  G.frow--;
+    if(e.key==='ArrowDown'  && G.frow<8)  G.frow++;
+    if(e.key==='ArrowLeft'  && G.fcol>0)  G.fcol--;
+    if(e.key==='ArrowRight' && G.fcol<11) G.fcol++;
+    if(G.frow!==pr || G.fcol!==pc) checkHit();
+  }
+});
+
+// ─── UPDATE ──────────────────────────────────────────────────────────────────
+function update(dt){
+  if(G.phase!=='play') return;
+  G.time += dt;
+  if(G.flash>0) G.flash--;
+  if(G.cool >0) G.cool--;
+
+  for(const car of G.cars){
+    car.x += car.dir * car.spd;
+    if(car.dir === 1  && car.x > W + 15)      car.x = -car.w - 15;
+    if(car.dir === -1 && car.x < -car.w - 15) car.x = W + 15;
+  }
+
+  if(G.cool===0) checkHit();
+}
+
+// ─── DRAW: BACKGROUND ────────────────────────────────────────────────────────
+function drawBG(){
+  cx.fillStyle = PAL.bg;
+  cx.fillRect(0,0,W,H);
+
+  for(let r=0;r<9;r++){
+    const row = ROWS[r];
+    const rh  = rowH(r);
+    if(row.type === 'safe'){
+      // Textured grass
+      for(let x=0;x<W;x+=6){
+        cx.fillStyle = (Math.floor(x/6)%2===0) ? PAL.grass : PAL.grassDark;
+        cx.fillRect(x, row.y, 6, rh);
+      }
+      // Bottom edge shadow on top safe + median
+      if(r===0||r===4){
+        cx.fillStyle = 'rgba(0,0,0,0.25)';
+        cx.fillRect(0, row.y+rh-3, W, 3);
+      }
+    } else {
+      // Road
+      cx.fillStyle = PAL.road;
+      cx.fillRect(0, row.y, W, rh);
+      // Center dash line
+      cx.setLineDash([12,8]);
+      cx.strokeStyle = PAL.roadLine;
+      cx.lineWidth = 1;
+      cx.beginPath();
+      cx.moveTo(0, row.y+rh/2);
+      cx.lineTo(W, row.y+rh/2);
+      cx.stroke();
+      cx.setLineDash([]);
+      // Edge lines
+      cx.fillStyle='rgba(80,80,30,0.3)';
+      cx.fillRect(0,row.y,W,2);
+      cx.fillRect(0,row.y+rh-2,W,2);
+    }
+  }
+}
+
+// ─── DRAW: CAR ───────────────────────────────────────────────────────────────
+function drawCar(car){
+  const {x,y,w,h,col,frac} = car;
+  // Shadow
+  cx.fillStyle='rgba(0,0,0,0.35)';
+  cx.fillRect(x+3,y+h,w-2,4);
+  // Body
+  cx.fillStyle = col;
+  rr(x,y,w,h,5); cx.fill();
+  // Windshield strip
+  cx.fillStyle='rgba(180,230,255,0.28)';
+  cx.fillRect(x+8,y+3,w-16,10);
+  // Pixel wheels
+  cx.fillStyle='#0a0a0a';
+  cx.fillRect(x+4,   y+h-4, 10,6);
+  cx.fillRect(x+w-14,y+h-4, 10,6);
+  cx.fillStyle='#333';
+  cx.fillRect(x+5,   y+h-3, 8, 4);
+  cx.fillRect(x+w-13,y+h-3, 8, 4);
+
+  // Decimal label
+  cx.fillStyle='#fff';
+  cx.font="bold 9px 'Press Start 2P'";
+  cx.textAlign='center';
+  cx.textBaseline='middle';
+  cx.fillText(frac.s, x+w/2, y+h/2+1);
+}
+
+// ─── DRAW: FROG ──────────────────────────────────────────────────────────────
+function drawFrog(){
+  const {x,y} = frogXY();
+  const cx2 = cx;
+  const cx2_ = x, cy2_ = y;
+  const W2 = FROG_W, H2 = FROG_H;
+
+  // Glow ring on flash
+  if(G.flash > 30){
+    const glow = G.fclr==='green'?'rgba(48,204,96,0.35)':'rgba(204,48,48,0.4)';
+    cx2.fillStyle=glow;
+    cx2.beginPath();
+    cx2.arc(cx2_+W2/2, cy2_+H2/2, W2*0.85, 0, Math.PI*2);
+    cx2.fill();
+  }
+
+  // Body
+  cx2.fillStyle = PAL.frogBody;
+  rr(cx2_,cy2_,W2,H2,9); cx2.fill();
+  // Belly
+  cx2.fillStyle = PAL.frogBelly;
+  cx2.beginPath();
+  cx2.ellipse(cx2_+W2/2, cy2_+H2/2+3, W2/2.6, H2/3.2, 0, 0, Math.PI*2);
+  cx2.fill();
+  // Eyes (two bumps up top)
+  const eyeY = cy2_+4;
+  [cx2_+6, cx2_+W2-6].forEach(ex=>{
+    cx2.fillStyle='#1e7030';
+    cx2.beginPath();cx2.arc(ex,eyeY,5,0,Math.PI*2);cx2.fill();
+    cx2.fillStyle=PAL.frogEye;
+    cx2.beginPath();cx2.arc(ex,eyeY,3.5,0,Math.PI*2);cx2.fill();
+    cx2.fillStyle='#0a1a0a';
+    cx2.beginPath();cx2.arc(ex+0.5,eyeY,1.8,0,Math.PI*2);cx2.fill();
+  });
+  // Smile
+  cx2.strokeStyle='#1e7030'; cx2.lineWidth=1.5;
+  cx2.beginPath();
+  cx2.arc(cx2_+W2/2, cy2_+H2/2+4, 5, 0.2, Math.PI-0.2);
+  cx2.stroke();
+}
+
+// ─── DRAW: HEADER ────────────────────────────────────────────────────────────
+function drawHeader(){
+  // Background
+  cx.fillStyle = PAL.header;
+  cx.fillRect(0,0,W,HDR_H);
+  // Bottom border line (2px green line)
+  cx.fillStyle = PAL.headerLine;
+  cx.fillRect(0,HDR_H-2,W,2);
+
+  // === FRACTION (centered) ===
+  const frac = G.frac;
+  if(frac){
+    const fx = W/2;
+    cx.fillStyle = PAL.white;
+    cx.font = "bold 22px 'Press Start 2P'";
+    cx.textAlign   = 'center';
+    cx.textBaseline= 'alphabetic';
+    cx.fillText(frac.n.toString(), fx, 42);
+    // Dividing line
+    cx.fillStyle=PAL.white;
+    cx.fillRect(fx-18, 47, 36, 2);
+    // Denominator
+    cx.fillText(frac.d.toString(), fx, 72);
+    // "= ?" to the right
+    cx.fillStyle=PAL.dim;
+    cx.font="bold 14px 'Press Start 2P'";
+    cx.fillText('= ?', fx+58, 62);
+    // Tiny label above
+    cx.fillStyle=PAL.dim;
+    cx.font="6px 'Press Start 2P'";
+    cx.fillText('FIND THE DECIMAL', fx, 12);
+  }
+
+  // === LIVES (left) ===
+  cx.textBaseline='middle';
+  cx.font="10px 'Press Start 2P'";
+  cx.textAlign='left';
+  for(let i=0;i<3;i++){
+    cx.fillStyle = i < G.lives ? '#cc3030' : '#2a2a2a';
+    cx.fillText('\u2665', 10+i*20, 22);
+  }
+
+  // === SCORE (right) ===
+  cx.fillStyle=PAL.yellow;
+  cx.font="bold 12px 'Press Start 2P'";
+  cx.textAlign='right';
+  cx.fillText(String(G.score).padStart(3,'0'), W-10, 20);
+  cx.fillStyle=PAL.dim;
+  cx.font="6px 'Press Start 2P'";
+  cx.fillText('SCORE', W-10, 35);
+
+  // Music toggle indicator
+  cx.font="10px 'Press Start 2P'";
+  cx.textAlign='left';
+  cx.fillStyle = musicOn ? '#2a8a4a' : '#2a2a2a';
+  cx.fillText('\u266a', 10, 50);
+
+  // Timer
+  const sec = (G.time/1000).toFixed(1);
+  cx.fillStyle='#3a5a3a';
+  cx.font="7px 'Press Start 2P'";
+  cx.textAlign='right';
+  cx.fillText(sec+'s', W-10, 50);
+
+  // Speed badge
+  if(G.spd > 1.05){
+    cx.fillStyle='#a07010';
+    cx.font="6px 'Press Start 2P'";
+    cx.fillText('x'+G.spd.toFixed(1), W-10, 65);
+  }
+}
+
+// ─── DRAW: FLASH OVERLAY ─────────────────────────────────────────────────────
+function drawFlash(){
+  if(G.flash<=0) return;
+  const a = G.flash/72;
+  cx.fillStyle = G.fclr==='green'
+    ? `rgba(30,180,80,${a*0.22})`
+    : `rgba(200,40,40,${a*0.28})`;
+  cx.fillRect(0,0,W,H);
+
+  cx.fillStyle = G.fclr==='green' ? '#30cc60' : '#cc3030';
+  cx.font = "bold 10px 'Press Start 2P'";
+  cx.textAlign='center';
+  cx.textBaseline='middle';
+  cx.fillText(G.fmsg, W/2, H/2);
+}
+
+// ─── DRAW: DIRECTION ARROWS ON SAFE STRIPS ───────────────────────────────────
+function drawLaneArrows(){
+  // Faint arrows on road lanes showing direction
+  for(let r=1;r<=7;r++){
+    const row=ROWS[r];
+    if(row.type!=='road') continue;
+    cx.fillStyle='rgba(255,255,220,0.05)';
+    cx.font="8px 'Press Start 2P'";
+    cx.textAlign='left';
+    cx.textBaseline='middle';
+    const arrow = row.dir===1 ? '> > > > > > >' : '< < < < < < <';
+    cx.fillText(arrow, 4, row.y+LANE_H/2);
+  }
+}
+
+// ─── DRAW: START SCREEN ──────────────────────────────────────────────────────
+function drawStart(){
+  cx.fillStyle=PAL.bg;
+  cx.fillRect(0,0,W,H);
+
+  // Scanline effect
+  for(let y=0;y<H;y+=3){
+    cx.fillStyle='rgba(0,0,0,0.12)';
+    cx.fillRect(0,y,W,1);
+  }
+
+  // Title
+  cx.textAlign='center'; cx.textBaseline='middle';
+  cx.fillStyle='#18601c';
+  cx.font="bold 32px 'Press Start 2P'";
+  cx.fillText('FRACTION', W/2+2, H/2-110+2);
+  cx.fillText('FROGGER',  W/2+2, H/2-68+2);
+  cx.fillStyle=PAL.green;
+  cx.fillText('FRACTION', W/2, H/2-110);
+  cx.fillText('FROGGER',  W/2, H/2-68);
+
+  // Sample cars showing the concept
+  const demo = [
+    {x:60, s:'0.5', col:PAL.cars[0]},
+    {x:185,s:'0.75',col:PAL.cars[1]},
+    {x:310,s:'0.25',col:PAL.cars[2]},
+  ];
+  demo.forEach(d=>{
+    cx.fillStyle=d.col;
+    rr(d.x,H/2-30,90,36,5);cx.fill();
+    cx.fillStyle='#fff';
+    cx.font="bold 9px 'Press Start 2P'";
+    cx.fillText(d.s, d.x+45, H/2-12);
+  });
+
+  // Instructions
+  cx.fillStyle=PAL.dim;
+  cx.font="8px 'Press Start 2P'";
+  cx.fillText('HOP ONTO THE CORRECT', W/2, H/2+28);
+  cx.fillText('DECIMAL EQUIVALENT',   W/2, H/2+44);
+  cx.fillText('WRONG CAR = LOSE A LIFE', W/2, H/2+68);
+
+  // Blink prompt
+  if(Math.floor(Date.now()/550)%2===0){
+    cx.fillStyle=PAL.yellow;
+    cx.font="bold 9px 'Press Start 2P'";
+    cx.fillText('PRESS SPACE TO START', W/2, H/2+108);
+  }
+}
+
+// ─── DRAW: GAME OVER ─────────────────────────────────────────────────────────
+function drawOver(){
+  cx.fillStyle='rgba(0,0,0,0.85)';
+  cx.fillRect(0,0,W,H);
+
+  cx.textAlign='center'; cx.textBaseline='middle';
+  cx.fillStyle='#800a0a';
+  cx.font="bold 28px 'Press Start 2P'";
+  cx.fillText('GAME', W/2+2, H/2-82+2);
+  cx.fillText('OVER', W/2+2, H/2-50+2);
+  cx.fillStyle=PAL.red;
+  cx.fillText('GAME', W/2, H/2-82);
+  cx.fillText('OVER', W/2, H/2-50);
+
+  cx.fillStyle=PAL.yellow;
+  cx.font="bold 13px 'Press Start 2P'";
+  cx.fillText(G.score+' correct', W/2, H/2+2);
+
+  // Show the fraction they were chasing
+  if(G.lastFrac){
+    cx.fillStyle=PAL.dim;
+    cx.font="7px 'Press Start 2P'";
+    cx.fillText('YOU WERE LOOKING FOR', W/2, H/2+28);
+    cx.fillStyle=PAL.white;
+    cx.font="bold 18px 'Press Start 2P'";
+    cx.fillText(G.lastFrac.n, W/2, H/2+50);
+    cx.fillStyle=PAL.dim;
+    cx.fillRect(W/2-16, H/2+56, 32, 2);
+    cx.fillStyle=PAL.white;
+    cx.font="bold 18px 'Press Start 2P'";
+    cx.fillText(G.lastFrac.d, W/2, H/2+76);
+    cx.fillStyle='#608060';
+    cx.font="9px 'Press Start 2P'";
+    cx.fillText('= '+G.lastFrac.s, W/2, H/2+96);
+  }
+
+  cx.fillStyle=PAL.dim;
+  cx.font="7px 'Press Start 2P'";
+  cx.fillText('TIME: '+(G.time/1000).toFixed(1)+'s  |  TOP SPEED: x'+G.spd.toFixed(1), W/2, H/2+116);
+
+  if(Math.floor(Date.now()/550)%2===0){
+    cx.fillStyle=PAL.green;
+    cx.font="bold 8px 'Press Start 2P'";
+    cx.fillText('SPACE TO PLAY AGAIN', W/2, H/2+138);
+  }
+}
+
+// ─── AUDIO ENGINE ─────────────────────────────────────────────────────────────
+let audioCtx = null, masterGain = null;
+let musicOn = true, musicStarted = false;
+let schedHandle = null, schedTime = 0, melPat = 0;
+const MUSIC_VOL = 0.30;
+
+function getACtx(){
+  if(!audioCtx){
+    audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.setValueAtTime(0, audioCtx.currentTime);
+    masterGain.connect(audioCtx.destination);
+  }
+  return audioCtx;
+}
+
+function tryStartMusic(){
+  if(musicStarted) return;
+  musicStarted = true;
+  const ac = getACtx();
+  if(ac.state==='suspended') ac.resume();
+  masterGain.gain.linearRampToValueAtTime(MUSIC_VOL, ac.currentTime + 1.0);
+  schedTime = ac.currentTime + 0.15;
+  schedChunk();
+}
+
+// MIDI note → Hz
+const mf = n => 440 * Math.pow(2, (n - 69) / 12);
+// Named notes
+const C3=48,D3=50,E3=52,F3=53,G3=55,A3=57,
+      C4=60,D4=62,E4=64,F4=65,G4=67,A4=69,B4=71,
+      C5=72,D5=74,E5=76,F5=77,G5=79,A5=81,B5=83,C6=84,
+      __=0; // rest
+
+const BPM = 160;
+const S8  = 60 / BPM / 2; // eighth note duration
+
+// 4 rotating melody patterns (16 eighth-note steps each), bouncy C major
+const MELS = [
+  [E5,__,G5,A5, G5,E5,D5,__, C5,E5,G5,A5, G5,E5,C5,__],
+  [G5,__,A5,B5, A5,G5,E5,__, F5,A5,C6,B5, A5,G5,E5,__],
+  [E5,G5,A5,G5, E5,D5,C5,__, D5,F5,G5,A5, G5,F5,E5,__],
+  [C5,E5,G5,E5, C5,__,A5,__, B4,D5,G5,F5, E5,D5,C5,__],
+];
+// Matching bass lines (triangle)
+const BASS = [
+  [C4,__,G3,__, C4,__,G3,__, F3,__,C4,__, G3,__,C4,__],
+  [C4,__,G3,__, C4,__,A3,__, F3,__,C4,__, G3,__,E3,__],
+  [C4,__,E3,__, G3,__,C4,__, F3,__,A3,__, G3,__,E3,__],
+  [C4,__,G3,__, E3,__,C4,__, F3,__,C4,__, G3,__,C4,__],
+];
+// 16-step drum pattern  K=kick S=snare H=hihat _=rest
+const DRMS = 'KH_HSH_HKH_HSH_H'.split('');
+
+function pNote(freq, type, vol, t, dur){
+  if(!audioCtx || !freq) return;
+  const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+  o.type=type;
+  o.frequency.setValueAtTime(freq, t);
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(vol, t+0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
+  o.connect(g); g.connect(masterGain);
+  o.start(t); o.stop(t+dur+0.04);
+}
+
+function pDrum(type, t){
+  if(!audioCtx) return;
+  if(type==='K'){
+    const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+    o.type='sine'; o.frequency.setValueAtTime(160,t);
+    o.frequency.exponentialRampToValueAtTime(40,t+0.1);
+    g.gain.setValueAtTime(0.45,t); g.gain.exponentialRampToValueAtTime(0.0001,t+0.12);
+    o.connect(g); g.connect(masterGain); o.start(t); o.stop(t+0.14);
+  } else if(type==='S'){
+    const buf=audioCtx.createBuffer(1,Math.ceil(audioCtx.sampleRate*0.09),audioCtx.sampleRate);
+    const d=buf.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=Math.random()*2-1;
+    const src=audioCtx.createBufferSource(), g=audioCtx.createGain();
+    const flt=audioCtx.createBiquadFilter(); flt.type='bandpass'; flt.frequency.value=2200;
+    src.buffer=buf;
+    g.gain.setValueAtTime(0.16,t); g.gain.exponentialRampToValueAtTime(0.0001,t+0.08);
+    src.connect(flt); flt.connect(g); g.connect(masterGain); src.start(t); src.stop(t+0.1);
+  } else if(type==='H'){
+    const buf=audioCtx.createBuffer(1,Math.ceil(audioCtx.sampleRate*0.04),audioCtx.sampleRate);
+    const d=buf.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=Math.random()*2-1;
+    const src=audioCtx.createBufferSource(), g=audioCtx.createGain();
+    const flt=audioCtx.createBiquadFilter(); flt.type='highpass'; flt.frequency.value=9000;
+    src.buffer=buf;
+    g.gain.setValueAtTime(0.05,t); g.gain.exponentialRampToValueAtTime(0.0001,t+0.035);
+    src.connect(flt); flt.connect(g); g.connect(masterGain); src.start(t); src.stop(t+0.05);
+  }
+}
+
+function schedChunk(){
+  if(!audioCtx || !musicOn) return;
+  const mel = MELS[melPat % 4];
+  const bas = BASS[melPat % 4];
+  for(let i=0;i<16;i++){
+    const t = schedTime + i * S8;
+    pNote(mf(mel[i]), 'square',   0.10, t, S8*0.65);
+    pNote(mf(bas[i]), 'triangle', 0.16, t, S8*0.80);
+    pDrum(DRMS[i], t);
+  }
+  schedTime += 16 * S8;
+  melPat++;
+  const ahead = schedTime - audioCtx.currentTime;
+  schedHandle = setTimeout(schedChunk, (ahead - 0.25) * 1000);
+}
+
+function toggleMusic(){
+  musicOn = !musicOn;
+  if(!audioCtx) return;
+  if(musicOn){
+    masterGain.gain.linearRampToValueAtTime(MUSIC_VOL, audioCtx.currentTime + 0.4);
+    schedTime = audioCtx.currentTime + 0.1;
+    schedChunk();
+  } else {
+    clearTimeout(schedHandle);
+    masterGain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.3);
+  }
+}
+
+// ─── SFX ─────────────────────────────────────────────────────────────────────
+// SFX use their own gain so M-key mute never silences them
+function getSfxGain(){
+  const ac = getACtx();
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.38, ac.currentTime);
+  g.connect(ac.destination);
+  return { ac, g };
+}
+
+function sfxSuccess(){
+  const {ac, g} = getSfxGain();
+  // Rising arpeggio: C5 E5 G5 C6 — quick and cheerful
+  [[C5,0],[E5,0.07],[G5,0.14],[C6,0.21]].forEach(([note, dt])=>{
+    const o = ac.createOscillator();
+    o.type = 'square';
+    o.frequency.setValueAtTime(mf(note), ac.currentTime + dt);
+    const og = ac.createGain();
+    og.gain.setValueAtTime(0, ac.currentTime + dt);
+    og.gain.linearRampToValueAtTime(0.28, ac.currentTime + dt + 0.01);
+    og.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + dt + 0.13);
+    o.connect(og); og.connect(g);
+    o.start(ac.currentTime + dt);
+    o.stop(ac.currentTime + dt + 0.15);
+  });
+}
+
+function sfxDeath(){
+  const {ac, g} = getSfxGain();
+  // Descending crunch: G4 Eb4 Bb3 F3, with a noise burst at the top
+  [[G4,0],[Eb4,0.10],[Bb3,0.20],[F3,0.30]].forEach(([note, dt])=>{
+    const o = ac.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(mf(note), ac.currentTime + dt);
+    const og = ac.createGain();
+    og.gain.setValueAtTime(0, ac.currentTime + dt);
+    og.gain.linearRampToValueAtTime(0.32, ac.currentTime + dt + 0.01);
+    og.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + dt + 0.18);
+    o.connect(og); og.connect(g);
+    o.start(ac.currentTime + dt);
+    o.stop(ac.currentTime + dt + 0.20);
+  });
+  // Noise thud at the start
+  const buf = ac.createBuffer(1, Math.ceil(ac.sampleRate * 0.12), ac.sampleRate);
+  const d = buf.getChannelData(0);
+  for(let i=0;i<d.length;i++) d[i] = (Math.random()*2-1) * Math.pow(1 - i/d.length, 2);
+  const src = ac.createBufferSource();
+  const ng  = ac.createGain();
+  const flt = ac.createBiquadFilter();
+  flt.type = 'lowpass'; flt.frequency.value = 400;
+  src.buffer = buf;
+  ng.gain.setValueAtTime(0.55, ac.currentTime);
+  ng.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.12);
+  src.connect(flt); flt.connect(ng); ng.connect(g);
+  src.start(ac.currentTime); src.stop(ac.currentTime + 0.13);
+}
+
+// Extra notes needed for death SFX
+const Eb4=63, Bb3=58;
+
+// ─── DRAW: NAME INPUT ────────────────────────────────────────────────────────
+function drawNameInput(){
+  cx.fillStyle='rgba(0,0,0,0.92)';
+  cx.fillRect(0,0,W,H);
+
+  cx.textAlign='center'; cx.textBaseline='middle';
+
+  // Score summary
+  cx.fillStyle=PAL.yellow;
+  cx.font="bold 14px 'Press Start 2P'";
+  cx.fillText(G.score+' correct!', W/2, 110);
+
+  if(G.lastFrac){
+    cx.fillStyle=PAL.dim;
+    cx.font="6px 'Press Start 2P'";
+    cx.fillText('YOU WERE LOOKING FOR', W/2, 145);
+    cx.fillStyle=PAL.white;
+    cx.font="bold 16px 'Press Start 2P'";
+    cx.fillText(G.lastFrac.n, W/2, 168);
+    cx.fillStyle=PAL.dim;
+    cx.fillRect(W/2-14, 174, 28, 2);
+    cx.fillStyle=PAL.white;
+    cx.font="bold 16px 'Press Start 2P'";
+    cx.fillText(G.lastFrac.d, W/2, 192);
+    cx.fillStyle='#608060';
+    cx.font="8px 'Press Start 2P'";
+    cx.fillText('= '+G.lastFrac.s, W/2, 214);
+  }
+
+  // Name prompt
+  cx.fillStyle=PAL.green;
+  cx.font="bold 9px 'Press Start 2P'";
+  cx.fillText('ENTER YOUR NAME', W/2, 260);
+
+  // Input box
+  const bx=60, by=278, bw=360, bh=38;
+  cx.fillStyle='#0d200d';
+  rr(bx,by,bw,bh,5); cx.fill();
+  cx.strokeStyle=PAL.green; cx.lineWidth=2;
+  rr(bx,by,bw,bh,5); cx.stroke();
+
+  const displayName = G.nameEntry + (Math.floor(Date.now()/530)%2===0 ? '_' : ' ');
+  cx.fillStyle=PAL.white;
+  cx.font="bold 11px 'Press Start 2P'";
+  cx.fillText(displayName, W/2, by+bh/2+1);
+
+  // Confirm hint
+  cx.fillStyle=PAL.dim;
+  cx.font="7px 'Press Start 2P'";
+  cx.fillText('PRESS ENTER TO SUBMIT', W/2, 340);
+
+  // Stats footer
+  cx.fillStyle='#304030';
+  cx.font="6px 'Press Start 2P'";
+  cx.fillText('TIME: '+(G.time/1000).toFixed(1)+'s  |  TOP SPEED: x'+G.spd.toFixed(1), W/2, 380);
+}
+
+// ─── DRAW: LEADERBOARD ───────────────────────────────────────────────────────
+const LB_TABS = ['DAILY','WEEKLY','HALL OF FAME'];
+
+function drawLeaderboard(){
+  cx.fillStyle='rgba(0,0,0,0.94)';
+  cx.fillRect(0,0,W,H);
+
+  cx.textAlign='center'; cx.textBaseline='middle';
+
+  // Title
+  cx.fillStyle=PAL.green;
+  cx.font="bold 11px 'Press Start 2P'";
+  cx.fillText('LEADERBOARD', W/2, 30);
+
+  // Tab bar
+  const tabW = W/3;
+  LB_TABS.forEach((t,i)=>{
+    const tx = i*tabW + tabW/2;
+    const active = i===LB.tab;
+    cx.fillStyle = active ? '#0d2a0d' : 'transparent';
+    cx.fillRect(i*tabW, 48, tabW, 26);
+    cx.fillStyle = active ? PAL.green : PAL.dim;
+    cx.font = "bold 6px 'Press Start 2P'";
+    cx.fillText(t, tx, 61);
+    if(active){
+      cx.fillStyle=PAL.green;
+      cx.fillRect(i*tabW, 74, tabW, 2);
+    }
+  });
+  cx.fillStyle='#1a3a1a';
+  cx.fillRect(0,74,W,2);
+
+  // Rows
+  const list = [LB.daily, LB.weekly, LB.allTime][LB.tab];
+
+  if(LB.status==='loading'){
+    cx.fillStyle=PAL.dim;
+    cx.font="8px 'Press Start 2P'";
+    cx.fillText('LOADING...', W/2, 200);
+  } else if(LB.status==='error'){
+    cx.fillStyle=PAL.red;
+    cx.font="7px 'Press Start 2P'";
+    cx.fillText('COULD NOT REACH', W/2, 190);
+    cx.fillText('LEADERBOARD', W/2, 210);
+  } else if(!list || list.length===0){
+    cx.fillStyle=PAL.dim;
+    cx.font="7px 'Press Start 2P'";
+    cx.fillText('NO SCORES YET', W/2, 200);
+    cx.fillText('BE THE FIRST!', W/2, 220);
+  } else {
+    list.forEach((entry, i)=>{
+      const rowY = 96 + i*38;
+      const isTop = i===0;
+
+      // Highlight top row
+      if(isTop){
+        cx.fillStyle='rgba(212,184,32,0.08)';
+        cx.fillRect(10, rowY-10, W-20, 32);
+      }
+
+      // Rank
+      const rankClr = i===0?PAL.yellow : i===1?'#aaaaaa' : i===2?'#cd7f32' : PAL.dim;
+      cx.fillStyle=rankClr;
+      cx.font=`bold ${isTop?10:8}px 'Press Start 2P'`;
+      cx.textAlign='left';
+      cx.fillText('#'+(i+1), 18, rowY+6);
+
+      // Name
+      cx.fillStyle=isTop?PAL.white:PAL.dim;
+      cx.font=`${isTop?9:8}px 'Press Start 2P'`;
+      cx.fillText(entry.name.slice(0,16), 56, rowY+6);
+
+      // Score
+      cx.fillStyle=isTop?PAL.yellow:'#608060';
+      cx.font=`bold ${isTop?10:9}px 'Press Start 2P'`;
+      cx.textAlign='right';
+      cx.fillText(entry.score, W-18, rowY+6);
+    });
+  }
+
+  // Your score callout
+  cx.textAlign='center';
+  cx.fillStyle='#1a3a1a';
+  cx.fillRect(0, H-80, W, 1);
+  cx.fillStyle='#304a30';
+  cx.font="6px 'Press Start 2P'";
+  cx.fillText('YOUR SCORE THIS ROUND', W/2, H-62);
+  cx.fillStyle=PAL.yellow;
+  cx.font="bold 14px 'Press Start 2P'";
+  cx.fillText(G.score+' correct', W/2, H-42);
+
+  // Nav hint
+  cx.fillStyle='#2a3a2a';
+  cx.font="6px 'Press Start 2P'";
+  cx.fillText('\u2190\u2192 SWITCH TAB   |   SPACE = PLAY AGAIN', W/2, H-16);
+}
+
+// ─── LOOP ────────────────────────────────────────────────────────────────────
+let prev=0;
+function loop(ts){
+  const dt = Math.min(ts-prev, 48);
+  prev = ts;
+  update(dt);
+
+  if(G.phase==='start'){
+    drawStart();
+  } else if(G.phase==='nameinput'){
+    drawBG();
+    drawLaneArrows();
+    G.cars.forEach(drawCar);
+    drawFrog();
+    drawHeader();
+    drawNameInput();
+  } else if(G.phase==='leaderboard'){
+    drawBG();
+    drawLaneArrows();
+    G.cars.forEach(drawCar);
+    drawLeaderboard();
+  } else {
+    drawBG();
+    drawLaneArrows();
+    G.cars.forEach(drawCar);
+    if(G.phase==='play' || G.phase==='over') drawFrog();
+    drawHeader();
+    if(G.flash>0) drawFlash();
+    if(G.phase==='over') drawOver();
+  }
+
+  requestAnimationFrame(loop);
+}
+
+// ─── BOOT ────────────────────────────────────────────────────────────────────
+G = { phase:'start', frac:null, cars:[], frow:8, fcol:5,
+      lives:3, score:0, time:0, spd:1, streak:0,
+      flash:0, fclr:'', fmsg:'', cool:0 };
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
